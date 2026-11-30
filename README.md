@@ -124,8 +124,8 @@ A saída lista cada item com o estado na baseline e agora, o motivo e a regra. A
 
 **Workflow** ([`.github/workflows/gate.yml`](.github/workflows/gate.yml)). Em todo push e pull request: testes unitários, subida do compose do zero, gate e upload do relatório como artefato.
 
-- Execução aprovada na `main`: LINK_EXECUCAO_APROVADA
-- Execução reprovada por uma correção desfeita de propósito (PR que reverte a correção do INC-01): LINK_EXECUCAO_REPROVADA
+- Execução aprovada na `main`: https://github.com/edimilsonldutra/desafio-arquitetura-era-ia-2/actions/runs/46471207927
+- Execução reprovada por uma correção desfeita de propósito (PR que reverte a correção do INC-01): https://github.com/edimilsonldutra/desafio-arquitetura-era-ia-2/actions/runs/46472058159 ([PR #1](https://github.com/edimilsonldutra/desafio-arquitetura-era-ia-2/pull/1), que tira a empresa da chave do cache: o gate lista os três itens `inc01-*` reprovados)
 
 ## Mapa de decisões
 
