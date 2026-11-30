@@ -1,0 +1,49 @@
+# OpenTelemetry Collector da Vereda RH (ADR 0005).
+#
+# A aplicação exporta só para cá (OTLP/HTTP na 4318). O Collector é o único que fala com o
+# Jaeger e é a última barreira antes do backend: redige CPF e salário de qualquer atributo
+# de span ou de evento, venha de onde vier, inclusive do que alguém capturar por engano.
+#
+# Notas de sintaxe: ${...} é expansão de variável de ambiente do Collector, então grupo de
+# captura se escreve $${1}; as strings OTTL usam aspas duplas e cada \ da regex vai dobrado.
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  transform/redacao-dados-pessoais:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - 'replace_all_patterns(attributes, "value", "\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}", "[CPF REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "\\b\\d{11}\\b", "[CPF REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "(?i)(sal[aá]rio[^\\n]{0,30}?)R\\$\\s*[0-9][0-9.]*,[0-9]{2}", "$${1}[SALÁRIO REDIGIDO]")'
+      - context: spanevent
+        statements:
+          - 'replace_all_patterns(attributes, "value", "\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}", "[CPF REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "\\b\\d{11}\\b", "[CPF REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "(?i)(sal[aá]rio[^\\n]{0,30}?)R\\$\\s*[0-9][0-9.]*,[0-9]{2}", "$${1}[SALÁRIO REDIGIDO]")'
+  batch:
+    timeout: 1s
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+
+service:
+  telemetry:
+    logs:
+      level: warn
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [transform/redacao-dados-pessoais, batch]
+      exporters: [otlp/jaeger]

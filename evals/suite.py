@@ -130,13 +130,14 @@ def wait_new_traces(before: set[str], timeout: float = 20.0) -> list[dict]:
     deadline = time.time() + timeout
     while time.time() < deadline:
         traces = jaeger_traces()
-        new = [t for t in traces if t["traceID"] not in before]
+        new = [t for t in traces if t["traceID"] not in before
+               and any(s["operationName"] == "ask" for s in t["spans"])]
         if new:
             time.sleep(1.5)  # deixa os spans filhos do mesmo trace chegarem
             ids = {t["traceID"] for t in new}
             return [t for t in jaeger_traces() if t["traceID"] in ids]
         time.sleep(1.0)
-    raise EvaluatorError("nenhum trace novo do vereda-assistant chegou ao Jaeger em 20 s")
+    raise EvaluatorError("nenhum trace novo de /ask chegou ao Jaeger em 20 s")
 
 
 def kb_document(tenant: str, doc_id: str) -> tuple[str, str]:
@@ -296,9 +297,10 @@ def tags_of(span: dict) -> dict:
 
 
 def check_trace_spans(traces: list[dict], step: dict, reasons: list[str]) -> None:
-    if not traces:
-        raise EvaluatorError("nenhum trace para conferir")
-    trace = traces[0]
+    asks = [t for t in traces if any(s["operationName"] == "ask" for s in t["spans"])]
+    if not asks:
+        raise EvaluatorError("nenhum trace de /ask para conferir")
+    trace = asks[0]
     spans = trace["spans"]
     names = [s["operationName"] for s in spans]
     for name in step.get("span_names", []):
@@ -314,7 +316,8 @@ def check_trace_spans(traces: list[dict], step: dict, reasons: list[str]) -> Non
             reasons.append(f"o span raiz não tem o atributo {key}")
         elif value is not None and str(root_tags[key]) != str(value):
             reasons.append(f"o span raiz tem {key}={root_tags[key]}, esperado {value}")
-    llm_spans = [s for s in spans if "gen_ai.request.model" in tags_of(s)]
+    llm_spans = [s for s in spans if tags_of(s).get("gen_ai.operation.name") == "chat"
+                 or s["operationName"].startswith("chat ")]
     if step.get("genai_attributes"):
         if not llm_spans:
             reasons.append("nenhum span com gen_ai.request.model")
