@@ -1,0 +1,43 @@
+name: gate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Testes unitários da política de conteúdo
+        run: python -m unittest discover -s app/tests -t app -v
+
+      - name: Sobe o ambiente do zero
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait
+
+      - name: Gate pareado contra a baseline da v1
+        run: python evals/gate.py
+
+      - name: Relatório da suíte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: relatorio-gate
+          path: evals/reports/
+          if-no-files-found: warn
+
+      - name: Logs do ambiente em caso de falha
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+
+      - name: Derruba o ambiente
+        if: always()
+        run: docker compose down -v

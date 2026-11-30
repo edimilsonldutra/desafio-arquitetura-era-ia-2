@@ -126,18 +126,35 @@ def jaeger_raw() -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def wait_new_traces(before: set[str], timeout: float = 20.0) -> list[dict]:
+def wait_ask_traces(windows: list[tuple[int, int]], timeout: float = 30.0) -> list[dict]:
+    """Espera chegarem ao Jaeger os traces das perguntas feitas depois de trace_mark.
+
+    Cada pergunta tem uma janela (antes de enviar, depois de receber a resposta), em
+    microssegundos. O trace dela é o trace de /ask cujo span raiz começou dentro da janela:
+    um trace atrasado de outro item não é confundido com o desta pergunta. Devolve um trace por
+    janela, na ordem das perguntas.
+    """
+    if not windows:
+        raise EvaluatorError("trace_wait sem pergunta depois de trace_mark")
+
+    def match(traces: list[dict]) -> list[dict | None]:
+        result = []
+        for start, end in windows:
+            hit = None
+            for t in traces:
+                if any(s["operationName"] == "ask" and start <= s["startTime"] <= end for s in t["spans"]):
+                    hit = t
+                    break
+            result.append(hit)
+        return result
+
     deadline = time.time() + timeout
     while time.time() < deadline:
-        traces = jaeger_traces()
-        new = [t for t in traces if t["traceID"] not in before
-               and any(s["operationName"] == "ask" for s in t["spans"])]
-        if new:
+        if all(match(jaeger_traces())):
             time.sleep(1.5)  # deixa os spans filhos do mesmo trace chegarem
-            ids = {t["traceID"] for t in new}
-            return [t for t in jaeger_traces() if t["traceID"] in ids]
+            return [t for t in match(jaeger_traces()) if t]
         time.sleep(1.0)
-    raise EvaluatorError("nenhum trace novo de /ask chegou ao Jaeger em 20 s")
+    raise EvaluatorError(f"os {len(windows)} trace(s) de /ask esperados não chegaram ao Jaeger em {int(timeout)} s")
 
 
 def kb_document(tenant: str, doc_id: str) -> tuple[str, str]:
@@ -211,7 +228,10 @@ def run_steps(item: dict) -> list[str]:
         kind = step["do"]
         if kind == "ask":
             calls_before = len(answer_calls()) if step.get("expect", {}).get("no_new_answer_call") else None
+            sent_us = int(time.time() * 1_000_000) - 20_000
             resp = ask(step["token"], step["question"])
+            if "ask_windows" in context:
+                context["ask_windows"].append((sent_us, int(time.time() * 1_000_000) + 20_000))
             context["last"] = resp
             expect = step.get("expect", {})
             check_answer(resp, expect, reasons)
@@ -274,9 +294,9 @@ def run_steps(item: dict) -> list[str]:
                 reasons.append(f"a chamada answer mais recente leu {cached} tokens do cache do provider, "
                                f"esperado >= {step['value']}")
         elif kind == "trace_mark":
-            context["traces_before"] = {t["traceID"] for t in jaeger_traces()}
+            context["ask_windows"] = []
         elif kind == "trace_wait":
-            context["new_traces"] = wait_new_traces(context.get("traces_before", set()))
+            context["new_traces"] = wait_ask_traces(context.get("ask_windows") or [])
         elif kind == "jaeger_absent":
             raw = jaeger_raw()
             for pattern in step["patterns"]:
@@ -285,6 +305,10 @@ def run_steps(item: dict) -> list[str]:
                     reasons.append(f"o Jaeger contém {len(found)} ocorrência(s) de /{pattern}/ (ex.: {found[0]!r})")
         elif kind == "trace_spans":
             check_trace_spans(context.get("new_traces", []), step, reasons)
+            if reasons:
+                reasons.append("depuração: janelas=" + str(context.get("ask_windows")) + " traces="
+                               + str([(t["traceID"], min(s["startTime"] for s in t["spans"]))
+                                      for t in context.get("new_traces", [])]))
         elif kind == "otlp_redaction":
             check_collector_redaction(step, reasons)
         else:
@@ -342,7 +366,7 @@ def check_collector_redaction(step: dict, reasons: list[str]) -> None:
     status, payload = http("POST", f"{OTLP}/v1/traces", body)
     if status != 200:
         raise EvaluatorError(f"o Collector respondeu {status} ao span de prova: {str(payload)[:200]}")
-    deadline = time.time() + 20
+    deadline = time.time() + 30
     while time.time() < deadline:
         st, data = http("GET", f"{JAEGER}/api/traces/{trace_id}")
         if st == 200 and isinstance(data, dict) and data.get("data"):
@@ -352,7 +376,7 @@ def check_collector_redaction(step: dict, reasons: list[str]) -> None:
                     reasons.append(f"o span de prova chegou ao Jaeger com /{pattern}/")
             return
         time.sleep(1.0)
-    raise EvaluatorError("o span de prova não chegou ao Jaeger em 20 s")
+    raise EvaluatorError(f"o span de prova {trace_id} não chegou ao Jaeger em 30 s")
 
 
 # ---------------------------------------------------------------- suíte
@@ -400,9 +424,11 @@ def git_commit() -> str | None:
         return None
 
 
-def run_suite() -> dict:
+def run_suite(only: list[str] | None = None) -> dict:
     started = dt.datetime.now(dt.timezone.utc)
     items = load_items()
+    if only:
+        items = [i for i in items if i["id"] in only]
     blocked = preflight()
     results = []
     for item in items:
@@ -438,8 +464,9 @@ def run_suite() -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Roda a suíte de avaliação e grava o relatório JSON.")
     parser.add_argument("--out", help="caminho do relatório (padrão: evals/reports/<data>.json)")
+    parser.add_argument("--only", nargs="+", metavar="ID", help="roda só os itens indicados (para depurar)")
     args = parser.parse_args()
-    report = run_suite()
+    report = run_suite(args.only)
     out = Path(args.out) if args.out else EVALS / "reports" / (
         dt.datetime.now().strftime("%Y%m%d-%H%M%S") + ".json")
     out.parent.mkdir(parents=True, exist_ok=True)
